@@ -1,10 +1,25 @@
 export interface User {
+  id?: string;
   name: string;
   email: string;
   role: string;
   organization: string;
   avatar?: string;
   token?: string;
+}
+
+export interface AuthResponse {
+  access_token: string;
+  token_type: string;
+  user: User;
+}
+
+export interface SynthesisStartResponse {
+  job_id: string;
+  dataset_id: string;
+  status: string;
+  epochs: number;
+  message: string;
 }
 
 export interface DatasetItem {

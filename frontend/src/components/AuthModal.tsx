@@ -1,6 +1,19 @@
-import React, { useState } from 'react';
-import { X, ShieldCheck, Lock, Mail, Building, UserCheck, Eye, EyeOff, Sparkles, CheckCircle, ArrowRight, Github } from 'lucide-react';
+import React, { useEffect, useState } from 'react';
+import {
+  X,
+  ShieldCheck,
+  Lock,
+  Mail,
+  Building,
+  UserCheck,
+  Eye,
+  EyeOff,
+  Sparkles,
+  ArrowRight,
+  AlertCircle,
+} from 'lucide-react';
 import { User } from '../types';
+import { api } from '../services/api';
 
 interface AuthModalProps {
   isOpen: boolean;
@@ -23,50 +36,64 @@ export const AuthModal: React.FC<AuthModalProps> = ({
   const [organization, setOrganization] = useState('');
   const [role, setRole] = useState('AI Research Engineer');
   const [agreedToGdpr, setAgreedToGdpr] = useState(true);
+  const [isSubmitting, setIsSubmitting] = useState(false);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (isOpen) {
+      setMode(initialMode);
+      setErrorMsg(null);
+    }
+  }, [isOpen, initialMode]);
 
   if (!isOpen) return null;
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    const newUser: User = {
-      name: name || (email ? email.split('@')[0] : 'Research Specialist'),
-      email: email || 'specialist@synthethic.ai',
-      role: role,
-      organization: organization || 'Enterprise AI Lab',
-      avatar: 'https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=150&auto=format&fit=crop&q=80',
-      token: `synth_jwt_${Date.now()}`
-    };
-    onLoginSuccess(newUser);
+    setErrorMsg(null);
+
+    if (mode === 'register' && !agreedToGdpr) {
+      setErrorMsg('Please agree to the Privacy-by-Design terms to create an account.');
+      return;
+    }
+
+    setIsSubmitting(true);
+    try {
+      const auth =
+        mode === 'signin'
+          ? await api.login(email, password)
+          : await api.register({
+              email,
+              password,
+              name,
+              organization: organization || 'Enterprise AI Lab',
+              role,
+            });
+      onLoginSuccess({
+        ...auth.user,
+        token: auth.access_token,
+      });
+    } catch (err: any) {
+      setErrorMsg(err?.message || 'Authentication failed');
+    } finally {
+      setIsSubmitting(false);
+    }
   };
 
-  const handleQuickLogin = (demoRole: 'ai_engineer' | 'dpo' | 'guest') => {
-    let demoUser: User;
-    if (demoRole === 'ai_engineer') {
-      demoUser = {
-        name: 'Dr. Sarah Lin',
-        email: 'sarah.lin@healthnova-ai.org',
-        role: 'Lead ML Research Engineer',
-        organization: 'HealthNova Genomics',
-        token: `synth_jwt_${Date.now()}`
-      };
-    } else if (demoRole === 'dpo') {
-      demoUser = {
-        name: 'Marcus Vance',
-        email: 'm.vance@finflow-compliance.eu',
-        role: 'Chief Data Privacy Officer (DPO)',
-        organization: 'FinFlow European Trust',
-        token: `synth_jwt_${Date.now()}`
-      };
-    } else {
-      demoUser = {
-        name: 'Guest Researcher',
-        email: 'guest@synthethic.io',
-        role: 'Evaluation Specialist',
-        organization: 'Public Sandbox Environment',
-        token: `synth_jwt_${Date.now()}`
-      };
+  const handleDemoLogin = async () => {
+    setErrorMsg(null);
+    setIsSubmitting(true);
+    try {
+      const auth = await api.login('analyst@synthethic.io', 'SynthDemo123!');
+      onLoginSuccess({
+        ...auth.user,
+        token: auth.access_token,
+      });
+    } catch (err: any) {
+      setErrorMsg(err?.message || 'Demo login failed');
+    } finally {
+      setIsSubmitting(false);
     }
-    onLoginSuccess(demoUser);
   };
 
   return (
@@ -91,7 +118,9 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                 </span>
               </h3>
               <p className="text-xs text-slate-400">
-                {mode === 'signin' ? 'Sign in to access your synthetic database twins' : 'Create an enterprise compliance workspace'}
+                {mode === 'signin'
+                  ? 'Sign in with your verified JWT credentials'
+                  : 'Create an isolated compliance workspace'}
               </p>
             </div>
           </div>
@@ -103,40 +132,28 @@ export const AuthModal: React.FC<AuthModalProps> = ({
           </button>
         </div>
 
-        {/* 1-Click Fast Passes (High Conversion Demo Options) */}
+        {/* Seeded Demo Login */}
         <div className="px-6 pt-4 pb-2 relative z-10">
           <span className="text-[10px] font-mono uppercase font-bold text-slate-400 tracking-wider mb-2 block">
-            Instant 1-Click Demo Profiles:
+            Quick Demo Account (Seeded Backend User):
           </span>
-          <div className="grid grid-cols-3 gap-2">
-            <button
-              type="button"
-              onClick={() => handleQuickLogin('ai_engineer')}
-              className="p-2.5 rounded-xl bg-slate-900/80 hover:bg-slate-800/90 border border-slate-800 hover:border-brand-500/50 text-left transition-all cursor-pointer group"
-            >
-              <div className="text-[11px] font-bold text-brand-300 group-hover:text-brand-400">AI Engineer</div>
-              <div className="text-[9px] text-slate-500 truncate">Healthcare EHR</div>
-            </button>
-            <button
-              type="button"
-              onClick={() => handleQuickLogin('dpo')}
-              className="p-2.5 rounded-xl bg-slate-900/80 hover:bg-slate-800/90 border border-slate-800 hover:border-cyan-500/50 text-left transition-all cursor-pointer group"
-            >
-              <div className="text-[11px] font-bold text-cyan-300 group-hover:text-cyan-400">Privacy Officer</div>
-              <div className="text-[9px] text-slate-500 truncate">GDPR & HIPAA</div>
-            </button>
-            <button
-              type="button"
-              onClick={() => handleQuickLogin('guest')}
-              className="p-2.5 rounded-xl bg-gradient-to-br from-brand-950/60 to-slate-900 border border-brand-500/40 hover:border-brand-400 text-left transition-all cursor-pointer group shadow-sm"
-            >
-              <div className="text-[11px] font-bold text-white flex items-center space-x-1">
-                <Sparkles className="w-2.5 h-2.5 text-brand-400" />
-                <span>Guest Pass</span>
+          <button
+            type="button"
+            disabled={isSubmitting}
+            onClick={handleDemoLogin}
+            className="w-full p-3 rounded-xl bg-gradient-to-br from-brand-950/60 to-slate-900 border border-brand-500/40 hover:border-brand-400 text-left transition-all cursor-pointer group flex items-center justify-between disabled:opacity-60"
+          >
+            <div>
+              <div className="text-xs font-bold text-white flex items-center space-x-1.5">
+                <Sparkles className="w-3.5 h-3.5 text-brand-400" />
+                <span>Sign In as Demo Analyst</span>
               </div>
-              <div className="text-[9px] text-brand-400 truncate">Instant Studio</div>
-            </button>
-          </div>
+              <div className="text-[10px] text-slate-400 font-mono mt-0.5">
+                analyst@synthethic.io • SynthDemo123!
+              </div>
+            </div>
+            <ArrowRight className="w-4 h-4 text-brand-400 group-hover:translate-x-0.5 transition-transform" />
+          </button>
         </div>
 
         {/* Divider */}
@@ -151,7 +168,10 @@ export const AuthModal: React.FC<AuthModalProps> = ({
           <div className="grid grid-cols-2 p-1 bg-slate-950/80 rounded-xl border border-slate-800 text-xs font-mono">
             <button
               type="button"
-              onClick={() => setMode('signin')}
+              onClick={() => {
+                setMode('signin');
+                setErrorMsg(null);
+              }}
               className={`py-1.5 rounded-lg font-semibold transition-all cursor-pointer ${
                 mode === 'signin'
                   ? 'bg-slate-800 text-white shadow-sm'
@@ -162,7 +182,10 @@ export const AuthModal: React.FC<AuthModalProps> = ({
             </button>
             <button
               type="button"
-              onClick={() => setMode('register')}
+              onClick={() => {
+                setMode('register');
+                setErrorMsg(null);
+              }}
               className={`py-1.5 rounded-lg font-semibold transition-all cursor-pointer ${
                 mode === 'register'
                   ? 'bg-slate-800 text-white shadow-sm'
@@ -176,6 +199,13 @@ export const AuthModal: React.FC<AuthModalProps> = ({
 
         {/* Form Body */}
         <form onSubmit={handleSubmit} className="p-6 pt-4 space-y-3.5 relative z-10">
+          {errorMsg && (
+            <div className="p-3 rounded-xl bg-rose-950/60 border border-rose-500/40 text-rose-200 text-xs font-mono flex items-start space-x-2">
+              <AlertCircle className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
+              <span>{errorMsg}</span>
+            </div>
+          )}
+
           {mode === 'register' && (
             <>
               <div>
@@ -251,19 +281,15 @@ export const AuthModal: React.FC<AuthModalProps> = ({
           <div>
             <div className="flex justify-between items-center mb-1">
               <label className="text-[11px] font-semibold text-slate-300">
-                Password
+                Password {mode === 'register' && <span className="text-slate-500">(min 6 chars)</span>}
               </label>
-              {mode === 'signin' && (
-                <a href="#reset" onClick={(e) => { e.preventDefault(); alert("Use the 1-Click Demo Profiles above to sign in instantly!"); }} className="text-[10px] text-brand-400 hover:underline">
-                  Forgot?
-                </a>
-              )}
             </div>
             <div className="relative">
               <Lock className="w-4 h-4 text-slate-500 absolute left-3 top-3" />
               <input
                 type={showPassword ? 'text' : 'password'}
                 required
+                minLength={mode === 'register' ? 6 : 1}
                 placeholder="••••••••••••"
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
@@ -297,32 +323,19 @@ export const AuthModal: React.FC<AuthModalProps> = ({
           {/* Submit Button */}
           <button
             type="submit"
-            className="w-full py-2.5 px-4 rounded-xl bg-gradient-to-r from-brand-500 via-emerald-500 to-teal-500 hover:from-brand-400 hover:to-emerald-400 text-slate-950 font-bold text-xs shadow-lg shadow-brand-500/20 flex items-center justify-center space-x-1.5 transition-all transform hover:-translate-y-0.5 cursor-pointer mt-2"
+            disabled={isSubmitting}
+            className="w-full py-2.5 px-4 rounded-xl bg-gradient-to-r from-brand-500 via-emerald-500 to-teal-500 hover:from-brand-400 hover:to-emerald-400 text-slate-950 font-bold text-xs shadow-lg shadow-brand-500/20 flex items-center justify-center space-x-1.5 transition-all transform hover:-translate-y-0.5 cursor-pointer mt-2 disabled:opacity-60"
           >
-            <span>{mode === 'signin' ? 'Access Synth Studio' : 'Create Secure Workspace'}</span>
+            <span>
+              {isSubmitting
+                ? 'Authenticating...'
+                : mode === 'signin'
+                  ? 'Access Synth Studio'
+                  : 'Create Secure Workspace'}
+            </span>
             <ArrowRight className="w-3.5 h-3.5" />
           </button>
         </form>
-
-        {/* SSO Footer */}
-        <div className="px-6 py-4 bg-slate-950/80 border-t border-slate-800/80 flex items-center justify-between text-[11px] text-slate-400">
-          <span>Enterprise SSO:</span>
-          <div className="flex space-x-2">
-            <button
-              onClick={() => handleQuickLogin('guest')}
-              className="px-2.5 py-1 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-800 text-slate-300 text-[10px] flex items-center space-x-1"
-            >
-              <Github className="w-3 h-3" />
-              <span>GitHub</span>
-            </button>
-            <button
-              onClick={() => handleQuickLogin('guest')}
-              className="px-2.5 py-1 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-800 text-slate-300 text-[10px]"
-            >
-              Okta / SAML
-            </button>
-          </div>
-        </div>
       </div>
     </div>
   );

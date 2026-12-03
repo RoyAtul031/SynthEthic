@@ -44,11 +44,12 @@ class SynthesisPipeline:
 
     def execute(self) -> Dict[str, Any]:
         start_time = time.time()
+        store.mark_job_running(self.job_id)
 
         # Step 1: Detect and Noise-Encode direct PII identifiers
         sample_dict = {col: self.raw_df[col].head(20).tolist() for col in self.raw_df.columns}
         pii_cols = self.noise_encoder.identify_pii_columns(list(self.raw_df.columns), sample_dict)
-        
+
         sanitized_real_df = self.raw_df.copy()
         for pii_col in pii_cols:
             sanitized_real_df[pii_col] = self.noise_encoder.encode_pii_series(
@@ -58,6 +59,8 @@ class SynthesisPipeline:
         # Step 2: Fit Tabular Preprocessor
         self.preprocessor = TabularPreprocessor(pii_columns=pii_cols)
         self.preprocessor.fit(sanitized_real_df)
+        if self.preprocessor.feature_dimensions <= 0:
+            raise ValueError("Dataset must contain at least one trainable non-PII feature column")
         feature_matrix = self.preprocessor.transform(sanitized_real_df)
 
         # Step 3: Initialize DP-WGAN
@@ -70,12 +73,15 @@ class SynthesisPipeline:
             target_epsilon=self.epsilon,
             target_delta=self.delta,
             clip_norm=1.0,
+            clip_value=0.05,
             noise_mechanism=self.noise_mechanism
         )
 
-        # Step 4: Train over epochs with DP accounting
+        # Step 4: Train over epochs with honest DP accounting
+        final_epsilon_spent = 0.0
         for ep in range(1, self.epochs + 1):
             metrics = self.model.train_epoch(feature_matrix, batch_size=self.batch_size)
+            final_epsilon_spent = metrics["epsilon_spent"]
             store.update_job_progress(
                 job_id=self.job_id,
                 epoch=ep,
@@ -91,12 +97,24 @@ class SynthesisPipeline:
         raw_synthetic_matrix = self.model.generate(self.n_samples)
         synthetic_df = self.preprocessor.inverse_transform(raw_synthetic_matrix, n_samples=self.n_samples)
 
-        # Step 6: Compute Privacy & Utility Benchmarks
+        # Step 6: Verify zero PII overlap and compute Privacy & Utility Benchmarks
+        pii_overlap_count = 0
+        pii_total_count = 0
+        for pii_col in pii_cols:
+            if pii_col in synthetic_df.columns:
+                raw_vals = set(self.raw_df[pii_col].dropna().astype(str))
+                synth_vals = set(synthetic_df[pii_col].dropna().astype(str))
+                pii_overlap_count += len(raw_vals.intersection(synth_vals))
+                pii_total_count += max(1, len(raw_vals))
+        pii_retention_risk = (pii_overlap_count / pii_total_count) * 100.0 if pii_total_count > 0 else 0.0
+
         evaluator = SyntheticEvaluator(
             real_df=sanitized_real_df,
             synthetic_df=synthetic_df,
             epsilon=self.epsilon,
-            delta=self.delta
+            delta=self.delta,
+            epsilon_spent=final_epsilon_spent,
+            pii_retention_risk=pii_retention_risk,
         )
         evaluation_results = evaluator.evaluate()
 
@@ -115,7 +133,9 @@ class SynthesisPipeline:
             "pii_detected_and_masked": pii_cols,
             "overall_utility_score": evaluation_results["overall_utility_score"],
             "overall_privacy_score": evaluation_results["overall_privacy_score"],
-            "epsilon_consumed": self.epsilon,
+            "epsilon_consumed": round(final_epsilon_spent, 4),
+            "target_epsilon": self.epsilon,
             "delta": self.delta
         }
+        store.mark_job_completed(self.job_id, summary)
         return summary

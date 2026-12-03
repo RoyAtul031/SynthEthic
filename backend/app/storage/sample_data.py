@@ -90,25 +90,31 @@ def generate_saas_dataset(n_rows: int = 1000) -> pd.DataFrame:
     })
 
 AVAILABLE_BENCHMARKS = {
-    "healthcare_hipaa": {
+    "bench_healthcare_hipaa": {
         "name": "Healthcare Clinical EHR (HIPAA)",
         "description": "Patient vitals, ICD-10 diagnoses, and 30-day readmissions. Direct PII: Patient_MRN.",
         "domain": "Healthcare & Life Sciences",
         "compliance": "HIPAA Safe Harbor & GDPR Art. 9",
         "generator": generate_healthcare_dataset
     },
-    "fintech_fraud": {
+    "bench_fintech_fraud": {
         "name": "FinTech Transaction Ledger",
         "description": "Credit card fraud, merchant categories, foreign transaction flags, and risk scores.",
         "domain": "Banking & FinTech",
         "compliance": "PCI-DSS & GLBA",
         "generator": generate_fintech_dataset
     },
-    "saas_churn": {
+    "bench_saas_churn": {
         "name": "SaaS Subscription Analytics",
         "description": "Customer activity, contract types, monthly billing, and churn rates.",
         "domain": "Enterprise Software",
         "compliance": "GDPR Art. 25 & CCPA",
         "generator": generate_saas_dataset
     }
+}
+
+BENCHMARK_ALIASES = {
+    "healthcare_hipaa": "bench_healthcare_hipaa",
+    "fintech_fraud": "bench_fintech_fraud",
+    "saas_churn": "bench_saas_churn",
 }

@@ -5,7 +5,6 @@ import (
 	"encoding/csv"
 	"encoding/hex"
 	"encoding/json"
-	"fmt"
 	"io"
 	"log"
 	"net/http"
@@ -53,25 +52,21 @@ func SaltHashToken(val string, salt string, prefix string) string {
 	return prefix + hexStr
 }
 
-func main() {
-	cfg := StreamerConfig{
-		Port:         getEnv("PORT", "8080"),
-		PythonEngine: getEnv("PYTHON_ENGINE_URL", "http://localhost:8000"),
-		Salt:         getEnv("ENTROPY_SALT", "synthethic_entropy_salt_2026"),
-		WorkerCount:  8,
+func newMux(cfg StreamerConfig) *http.ServeMux {
+	if cfg.WorkerCount <= 0 {
+		cfg.WorkerCount = 4
 	}
-
 	mux := http.NewServeMux()
 
 	// Health check
 	mux.HandleFunc("/health", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		json.NewEncoder(w).Encode(map[string]interface{}{
-			"status":   "healthy",
-			"service":  "SynthEthic High-Speed Go Streamer",
-			"version":  "1.0.0",
-			"engine":   cfg.PythonEngine,
-			"workers":  cfg.WorkerCount,
+			"status":  "healthy",
+			"service": "SynthEthic High-Speed Go Streamer",
+			"version": "1.0.0",
+			"engine":  cfg.PythonEngine,
+			"workers": cfg.WorkerCount,
 		})
 	})
 
@@ -106,6 +101,7 @@ func main() {
 		var rowCounter int64
 		var header []string
 		var piiIdxs []int
+		foundFile := false
 
 		for {
 			part, err := mr.NextPart()
@@ -118,6 +114,7 @@ func main() {
 			}
 
 			if part.FormName() == "file" {
+				foundFile = true
 				reader := csv.NewReader(part)
 				header, err = reader.Read()
 				if err != nil {
@@ -173,6 +170,11 @@ func main() {
 			}
 		}
 
+		if !foundFile {
+			http.Error(w, "Missing multipart form file field 'file'", http.StatusBadRequest)
+			return
+		}
+
 		atomic.AddUint64(&totalRows, uint64(rowCounter))
 
 		res := IngestResponse{
@@ -186,6 +188,18 @@ func main() {
 		json.NewEncoder(w).Encode(res)
 	})
 
+	return mux
+}
+
+func main() {
+	cfg := StreamerConfig{
+		Port:         getEnv("PORT", "8080"),
+		PythonEngine: getEnv("PYTHON_ENGINE_URL", "http://localhost:8000"),
+		Salt:         getEnv("ENTROPY_SALT", "synthethic_entropy_salt_2026"),
+		WorkerCount:  8,
+	}
+
+	mux := newMux(cfg)
 	serverAddr := ":" + cfg.Port
 	log.Printf("[SynthEthic-Streamer] Listening on %s (Workers: %d, Engine: %s)", serverAddr, cfg.WorkerCount, cfg.PythonEngine)
 	if err := http.ListenAndServe(serverAddr, mux); err != nil {

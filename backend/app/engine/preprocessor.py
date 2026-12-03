@@ -35,12 +35,18 @@ class TabularPreprocessor:
 
             series = df[col]
             if pd.api.types.is_numeric_dtype(series) and series.nunique() > 10:
-                # Continuous variable
-                c_min = float(series.min())
-                c_max = float(series.max())
-                c_std = float(series.std()) if float(series.std()) > 0 else 1.0
-                c_mean = float(series.mean())
-                
+                # Continuous variable: sanitize Inf/NaN via median imputation
+                numeric_series = pd.to_numeric(series, errors="coerce").replace([np.inf, -np.inf], np.nan)
+                finite_vals = numeric_series.dropna()
+                impute_val = float(finite_vals.median()) if len(finite_vals) > 0 else 0.0
+                imputed = numeric_series.fillna(impute_val)
+
+                c_min = float(imputed.min())
+                c_max = float(imputed.max())
+                c_std_raw = float(imputed.std())
+                c_std = c_std_raw if np.isfinite(c_std_raw) and c_std_raw > 0 else 1.0
+                c_mean = float(imputed.mean())
+
                 # Check if integer or float
                 is_int = pd.api.types.is_integer_dtype(series)
 
@@ -50,6 +56,7 @@ class TabularPreprocessor:
                     "max": c_max,
                     "mean": c_mean,
                     "std": c_std,
+                    "impute_value": impute_val,
                     "is_int": is_int,
                     "dim": 1,
                     "start_idx": total_dim,
@@ -62,9 +69,12 @@ class TabularPreprocessor:
                 # Discrete / Categorical variable
                 is_num = pd.api.types.is_numeric_dtype(series)
                 is_int = pd.api.types.is_integer_dtype(series)
-                categories = [str(c) for c in series.dropna().unique()]
+                clean_series = series.replace([np.inf, -np.inf], np.nan).dropna()
+                categories = [str(c) for c in clean_series.unique()]
                 if not categories:
                     categories = ["UNKNOWN"]
+                mode_series = clean_series.mode()
+                impute_cat = str(mode_series.iloc[0]) if len(mode_series) > 0 else categories[0]
                 cat_to_idx = {c: i for i, c in enumerate(categories)}
                 idx_to_cat = {i: c for i, c in enumerate(categories)}
                 dim = len(categories)
@@ -74,6 +84,7 @@ class TabularPreprocessor:
                     "is_numeric": is_num,
                     "is_int": is_int,
                     "categories": categories,
+                    "impute_value": impute_cat,
                     "cat_to_idx": cat_to_idx,
                     "idx_to_cat": idx_to_cat,
                     "dim": dim,
@@ -101,24 +112,28 @@ class TabularPreprocessor:
             e_idx = meta["end_idx"]
 
             if meta["type"] == ColumnType.CONTINUOUS:
-                # Min-max scale to [-1, 1] range for Tanh generator activation
-                val = series.values.astype(np.float32)
+                # Impute NaN/Inf cleanly and min-max scale to [-1, 1] for Tanh generator activation
+                numeric_series = pd.to_numeric(series, errors="coerce").replace([np.inf, -np.inf], np.nan)
+                val = numeric_series.fillna(meta["impute_value"]).values.astype(np.float32)
                 span = meta["max"] - meta["min"]
                 if span > 0:
                     scaled = 2.0 * ((val - meta["min"]) / span) - 1.0
                 else:
                     scaled = np.zeros_like(val)
-                encoded[:, s_idx] = np.clip(scaled, -1.0, 1.0)
+                encoded[:, s_idx] = np.nan_to_num(np.clip(scaled, -1.0, 1.0), nan=0.0, posinf=1.0, neginf=-1.0)
 
             elif meta["type"] == ColumnType.CATEGORICAL:
                 cat_to_idx = meta["cat_to_idx"]
+                fallback_idx = cat_to_idx.get(meta["impute_value"], 0)
                 for row_i, val in enumerate(series):
+                    if pd.isna(val) or (isinstance(val, (int, float)) and not np.isfinite(val)):
+                        encoded[row_i, s_idx + fallback_idx] = 1.0
+                        continue
                     val_str = str(val)
-                    if val_str in cat_to_idx:
-                        c_idx = cat_to_idx[val_str]
-                        encoded[row_i, s_idx + c_idx] = 1.0
+                    c_idx = cat_to_idx.get(val_str, fallback_idx)
+                    encoded[row_i, s_idx + c_idx] = 1.0
 
-        return encoded
+        return np.nan_to_num(encoded, nan=0.0, posinf=1.0, neginf=-1.0)
 
     def inverse_transform(self, matrix: np.ndarray, n_samples: Optional[int] = None) -> pd.DataFrame:
         """Converts generated matrix back to DataFrame conforming to original schema"""
@@ -140,14 +155,15 @@ class TabularPreprocessor:
 
             elif meta["type"] == ColumnType.CONTINUOUS:
                 s_idx = meta["start_idx"]
-                col_vals = matrix[:, s_idx]
+                col_vals = np.nan_to_num(matrix[:, s_idx], nan=0.0, posinf=1.0, neginf=-1.0)
                 # Inverse scale from [-1, 1] to [min, max]
                 span = meta["max"] - meta["min"]
                 unscaled = (col_vals + 1.0) / 2.0 * span + meta["min"]
                 
                 # Clip to physical reasonable limits
-                unscaled = np.clip(unscaled, meta["min"] * 0.8 if meta["min"] > 0 else meta["min"] * 1.2,
-                                   meta["max"] * 1.2 if meta["max"] > 0 else meta["max"] * 0.8)
+                low_bound = meta["min"] * 0.8 if meta["min"] > 0 else meta["min"] * 1.2
+                high_bound = meta["max"] * 1.2 if meta["max"] > 0 else meta["max"] * 0.8
+                unscaled = np.clip(np.nan_to_num(unscaled, nan=meta["mean"]), low_bound, high_bound)
                 
                 if meta["is_int"]:
                     synthetic_dict[col] = np.round(unscaled).astype(int).tolist()

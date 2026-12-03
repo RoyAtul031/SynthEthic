@@ -7,7 +7,8 @@ from app.storage.sample_data import generate_healthcare_dataset
 from app.engine.pipeline import SynthesisPipeline
 from app.storage.store import store
 
-def test_synthesis_pipeline_runs_and_generates_valid_output():
+def test_synthesis_pipeline_runs_and_generates_valid_output(tmp_path):
+    store.configure(str(tmp_path))
     # Generate small sample dataset
     df = generate_healthcare_dataset(n_rows=60)
     job_id = "test-job-001"

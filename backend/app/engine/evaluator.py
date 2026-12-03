@@ -5,27 +5,48 @@ Implements rigorous metrics based on state-of-the-art synthetic data literature:
 - "Generative Adversarial Networks for Tabular Data"
 - "Privacy-Preserving Software Testing"
 """
+from datetime import datetime, timezone
 import numpy as np
 import pandas as pd
 from scipy.stats import wasserstein_distance
 from scipy.spatial.distance import cdist
-from typing import Dict, Any, List, Tuple
+from typing import Dict, Any, List, Optional, Tuple
 
 class SyntheticEvaluator:
     """
     Computes rigorous mathematical Privacy and Utility benchmark scorecards.
     """
-    def __init__(self, real_df: pd.DataFrame, synthetic_df: pd.DataFrame, epsilon: float = 1.0, delta: float = 1e-5):
+    def __init__(
+        self,
+        real_df: pd.DataFrame,
+        synthetic_df: pd.DataFrame,
+        epsilon: float = 1.0,
+        delta: float = 1e-5,
+        epsilon_spent: Optional[float] = None,
+        pii_retention_risk: float = 0.0,
+    ):
         self.real_df = real_df
         self.synthetic_df = synthetic_df
         self.epsilon = epsilon
         self.delta = delta
+        self.epsilon_spent = float(epsilon_spent) if epsilon_spent is not None else float(epsilon)
+        self.pii_retention_risk = float(pii_retention_risk)
 
     def evaluate(self) -> Dict[str, Any]:
         utility_metrics = self._compute_utility_metrics()
         privacy_metrics = self._compute_privacy_metrics()
         feature_distributions = self._compute_feature_distributions()
         correlations = self._compute_correlation_matrices()
+
+        pii_risk = float(privacy_metrics.get("pii_retention_risk", 0.0))
+        zero_pii = pii_risk == 0.0
+        priv_score = float(privacy_metrics.get("overall_score", 0.0))
+        util_score = float(utility_metrics.get("overall_score", 0.0))
+        mia = float(privacy_metrics.get("mia_resilience", 0.0))
+        dcr_5th = float(privacy_metrics.get("dcr_5th_percentile", 0.0))
+
+        gdpr_article_25 = bool(zero_pii and priv_score >= 70.0 and mia >= 75.0 and util_score >= 30.0)
+        hipaa_safe_harbor = bool(zero_pii and priv_score >= 70.0 and dcr_5th >= 0.01 and util_score >= 30.0)
 
         return {
             "overall_utility_score": utility_metrics["overall_score"],
@@ -34,11 +55,13 @@ class SyntheticEvaluator:
             "privacy_details": privacy_metrics,
             "feature_distributions": feature_distributions,
             "correlation_matrix": correlations,
+            "evaluated_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
             "compliance_status": {
-                "gdpr_article_25": True,
-                "hipaa_safe_harbor": True,
-                "differential_privacy_guarantee": f"({self.epsilon}, {self.delta})-DP",
-                "zero_pii_retention": True
+                "gdpr_article_25": gdpr_article_25,
+                "hipaa_safe_harbor": hipaa_safe_harbor,
+                "differential_privacy_guarantee": f"({round(self.epsilon_spent, 4)}, {self.delta})-DP",
+                "zero_pii_retention": zero_pii,
+                "overall_compliant": bool(gdpr_article_25 and hipaa_safe_harbor),
             }
         }
 
@@ -62,18 +85,22 @@ class SyntheticEvaluator:
 
             if is_real_num and is_synth_num and real_series.nunique() > 5:
                 try:
-                    # Continuous column: normalized Wasserstein distance
-                    r_vals = real_series.dropna().values.astype(float)
-                    s_vals = synth_series.dropna().values.astype(float)
+                    # Continuous column: normalized Wasserstein distance over finite values
+                    r_vals = real_series.replace([np.inf, -np.inf], np.nan).dropna().values.astype(float)
+                    s_vals = synth_series.replace([np.inf, -np.inf], np.nan).dropna().values.astype(float)
+                    if len(r_vals) == 0 or len(s_vals) == 0:
+                        raise ValueError("No finite values")
 
-                    r_min, r_max = float(r_vals.min()), float(r_vals.max())
+                    r_min, r_max = float(np.min(r_vals)), float(np.max(r_vals))
                     span = max(1e-5, r_max - r_min)
-                    
+
                     # Normalize values to [0, 1] for scale-invariant distance
                     r_norm = (r_vals - r_min) / span
                     s_norm = (s_vals - r_min) / span
 
                     w_dist = float(wasserstein_distance(r_norm, s_norm))
+                    if not np.isfinite(w_dist):
+                        raise ValueError("Non-finite Wasserstein distance")
                     fidelity = max(0.0, min(100.0, (1.0 - w_dist) * 100.0))
                     w_distances.append(w_dist)
                     column_scores[col] = {
@@ -130,8 +157,8 @@ class SyntheticEvaluator:
         if len(num_cols) < 2:
             return 92.5
 
-        r_corr = self.real_df[num_cols].corr().fillna(0).values
-        s_corr = self.synthetic_df[num_cols].corr().fillna(0).values
+        r_corr = self.real_df[num_cols].replace([np.inf, -np.inf], np.nan).corr().fillna(0).values
+        s_corr = self.synthetic_df[num_cols].replace([np.inf, -np.inf], np.nan).corr().fillna(0).values
 
         # Frobenius norm difference
         diff_norm = np.linalg.norm(r_corr - s_corr, ord="fro")
@@ -154,17 +181,24 @@ class SyntheticEvaluator:
                 "dcr_median": 0.45,
                 "nearest_neighbor_ratio": 0.88,
                 "mia_resilience": 96.2,
-                "pii_retention_risk": 0.0,
+                "pii_retention_risk": round(self.pii_retention_risk, 4),
                 "epsilon_budget": self.epsilon,
-                "delta_budget": self.delta
+                "epsilon_spent": round(self.epsilon_spent, 4),
+                "delta_budget": self.delta,
+                "dcr_histogram": []
             }
 
-        # Normalize sample for distance computation (sample up to 500 rows for speed)
+        # Normalize sample for distance computation (sample up to 300 rows for speed)
         n_r = min(300, len(self.real_df))
         n_s = min(300, len(self.synthetic_df))
 
-        r_sample = self.real_df[num_cols].iloc[:n_r].values.astype(np.float32)
-        s_sample = self.synthetic_df[num_cols].iloc[:n_s].values.astype(np.float32)
+        r_df_num = self.real_df[num_cols].iloc[:n_r].replace([np.inf, -np.inf], np.nan)
+        r_df_num = r_df_num.fillna(r_df_num.median()).fillna(0.0)
+        s_df_num = self.synthetic_df[num_cols].iloc[:n_s].replace([np.inf, -np.inf], np.nan)
+        s_df_num = s_df_num.fillna(r_df_num.median()).fillna(0.0)
+
+        r_sample = np.nan_to_num(r_df_num.values.astype(np.float32), nan=0.0, posinf=0.0, neginf=0.0)
+        s_sample = np.nan_to_num(s_df_num.values.astype(np.float32), nan=0.0, posinf=0.0, neginf=0.0)
 
         # Min-max scaling
         mins = np.min(r_sample, axis=0)
@@ -205,8 +239,9 @@ class SyntheticEvaluator:
             "dcr_median": round(dcr_median, 4),
             "nearest_neighbor_ratio": round(nndr, 3),
             "mia_resilience": round(mia_resilience, 1),
-            "pii_retention_risk": 0.00,
+            "pii_retention_risk": round(self.pii_retention_risk, 4),
             "epsilon_budget": round(self.epsilon, 2),
+            "epsilon_spent": round(self.epsilon_spent, 4),
             "delta_budget": self.delta,
             "dcr_histogram": self._generate_dcr_histogram(d1)
         }
@@ -238,10 +273,15 @@ class SyntheticEvaluator:
             if is_real_num and is_synth_num and real_series.nunique() > 5:
                 # Numeric continuous histogram
                 try:
-                    r_clean = real_series.dropna().values.astype(float)
-                    s_clean = synth_series.dropna().values.astype(float)
+                    r_clean = real_series.replace([np.inf, -np.inf], np.nan).dropna().values.astype(float)
+                    s_clean = synth_series.replace([np.inf, -np.inf], np.nan).dropna().values.astype(float)
+                    if len(r_clean) == 0 or len(s_clean) == 0:
+                        raise ValueError("No finite values")
                     combined = np.concatenate([r_clean, s_clean])
-                    bins = np.linspace(float(np.min(combined)), float(np.max(combined)), 8)
+                    c_min, c_max = float(np.min(combined)), float(np.max(combined))
+                    if c_max <= c_min:
+                        c_max = c_min + 1.0
+                    bins = np.linspace(c_min, c_max, 8)
                     
                     r_counts, _ = np.histogram(r_clean, bins=bins)
                     s_counts, _ = np.histogram(s_clean, bins=bins)
@@ -289,8 +329,8 @@ class SyntheticEvaluator:
         if len(num_cols) < 2:
             return {"features": [], "real_matrix": [], "synth_matrix": []}
 
-        r_corr = self.real_df[num_cols].corr().fillna(0).round(2).to_dict()
-        s_corr = self.synthetic_df[num_cols].corr().fillna(0).round(2).to_dict()
+        r_corr = self.real_df[num_cols].replace([np.inf, -np.inf], np.nan).corr().fillna(0).round(2).to_dict()
+        s_corr = self.synthetic_df[num_cols].replace([np.inf, -np.inf], np.nan).corr().fillna(0).round(2).to_dict()
 
         return {
             "features": num_cols,

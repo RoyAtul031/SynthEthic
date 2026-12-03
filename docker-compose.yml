@@ -12,6 +12,7 @@ services:
     environment:
       - HOST=0.0.0.0
       - PORT=8000
+      - DATA_DIR=/app/data
       - STORAGE_TYPE=postgres
       - DATABASE_URL=postgresql://synthethic:synthpass2026@postgres:5432/synthethic_db
       - S3_ENDPOINT=http://minio:9000
@@ -23,7 +24,13 @@ services:
       postgres:
         condition: service_healthy
       minio:
-        condition: service_started
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://localhost:8000/api/v1/health || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 15s
     networks:
       - synthethic-net
 
@@ -40,7 +47,14 @@ services:
       - PYTHON_ENGINE_URL=http://synthethic-engine:8000
       - ENTROPY_SALT=synthethic_entropy_salt_2026
     depends_on:
-      - synthethic-engine
+      synthethic-engine:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q --spider http://localhost:8080/health || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
     networks:
       - synthethic-net
 
@@ -53,7 +67,14 @@ services:
     ports:
       - "3000:80"
     depends_on:
-      - synthethic-engine
+      synthethic-engine:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q --spider http://localhost:80/ || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
     networks:
       - synthethic-net
 
@@ -90,6 +111,12 @@ services:
       - "9001:9001"
     volumes:
       - minio-data:/data
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://localhost:9000/minio/health/live || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
     networks:
       - synthethic-net
 

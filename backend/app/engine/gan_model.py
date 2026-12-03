@@ -175,6 +175,7 @@ class TabularDPWGAN:
         target_epsilon: float = 1.0,
         target_delta: float = 1e-5,
         clip_norm: float = 1.0,
+        clip_value: float = 0.05,
         noise_mechanism: str = "gaussian"
     ):
         self.input_dim = input_dim
@@ -182,6 +183,7 @@ class TabularDPWGAN:
         self.target_epsilon = target_epsilon
         self.target_delta = target_delta
         self.clip_norm = clip_norm
+        self.clip_value = clip_value
         self.noise_mechanism = noise_mechanism
 
         self.generator = TabularGenerator(latent_dim, input_dim, hidden_dim)
@@ -229,15 +231,18 @@ class TabularDPWGAN:
             # Combine gradients
             combined_grads = [gr + gf for gr, gf in zip(grads_real, grads_fake)]
 
-            # Apply DP Gradient Sanitization (Clipping & Gaussian Perturbation)
+            # Apply DP Gradient Sanitization (Clipping & Perturbation)
             sanitized_grads = []
             for grad in combined_grads:
                 p_grad = DPNoiseMechanism.clip_and_perturb_gradients(
-                    grad, self.clip_norm, self.noise_multiplier
+                    grad, self.clip_norm, self.noise_multiplier, mechanism=self.noise_mechanism
                 )
                 sanitized_grads.append(p_grad)
 
             self.opt_d.step(sanitized_grads)
+            # Enforce WGAN Lipschitz constraint via critic weight clipping
+            for param in self.discriminator.params:
+                np.clip(param, -self.clip_value, self.clip_value, out=param)
             d_loss = float(np.mean(d_fake) - np.mean(d_real))
             d_losses.append(d_loss)
 
@@ -259,7 +264,7 @@ class TabularDPWGAN:
             # Differential Privacy Step
             self.accountant.step(q=q, noise_multiplier=self.noise_multiplier, steps=1)
 
-        spent_epsilon = min(self.target_epsilon, self.accountant.get_epsilon())
+        spent_epsilon = self.accountant.get_epsilon()
         return {
             "d_loss": float(np.mean(d_losses)) if d_losses else 0.0,
             "g_loss": float(np.mean(g_losses)) if g_losses else 0.0,

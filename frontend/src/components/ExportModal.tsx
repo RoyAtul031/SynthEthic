@@ -19,9 +19,12 @@ export const ExportModal: React.FC<ExportModalProps> = ({
 }) => {
   if (!isOpen || !jobId) return null;
 
-  const downloadFile = (format: 'csv' | 'json' | 'sql') => {
-    const url = api.getExportUrl(jobId, format);
-    window.open(url, '_blank');
+  const downloadFile = async (format: 'csv' | 'json' | 'sql') => {
+    try {
+      await api.exportTwin(jobId, format);
+    } catch (err: any) {
+      alert(`Export failed: ${err?.message || 'Unable to download synthetic twin'}`);
+    }
   };
 
   return (

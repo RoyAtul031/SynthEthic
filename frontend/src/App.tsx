@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Header } from './components/Header';
 import { MetricCards } from './components/MetricCards';
 import { DatasetPanel } from './components/DatasetPanel';
@@ -9,39 +9,52 @@ import { TwinDataExplorer } from './components/TwinDataExplorer';
 import { HyperparamsModal } from './components/HyperparamsModal';
 import { ExportModal } from './components/ExportModal';
 import { ComplianceModal } from './components/ComplianceModal';
-
+import { AuthModal } from './components/AuthModal';
 import { LandingPage } from './components/LandingPage';
 
 import { api } from './services/api';
-import { DatasetItem, DatasetPreview, SynthesisConfig, EvaluationReport, TwinDataPayload, TrainingMetricEntry, User } from './types';
-import { ShieldCheck, Sparkles, Database, BarChart3, Layers } from 'lucide-react';
+import {
+  DatasetItem,
+  DatasetPreview,
+  EvaluationReport,
+  SynthesisConfig,
+  TrainingMetricEntry,
+  TwinDataPayload,
+  User,
+} from './types';
+import { AlertTriangle, BarChart3, Database, Lock, ShieldCheck, Sparkles } from 'lucide-react';
 
 export const App: React.FC = () => {
-  // Routing view state: 'landing' or 'studio'
   const [currentView, setCurrentView] = useState<'landing' | 'studio'>('landing');
   const [user, setUser] = useState<User | null>(() => {
     try {
       const saved = localStorage.getItem('synthethic_user');
-      return saved ? JSON.parse(saved) : null;
+      const token = localStorage.getItem('synthethic_token');
+      if (saved && token) {
+        return { ...JSON.parse(saved), token };
+      }
+      return null;
     } catch {
       return null;
     }
   });
 
   // Navigation & Modal states
+  const [isAuthOpen, setIsAuthOpen] = useState(false);
   const [isConfigOpen, setIsConfigOpen] = useState(false);
   const [isComplianceOpen, setIsComplianceOpen] = useState(false);
   const [isExportOpen, setIsExportOpen] = useState(false);
   const [activeTab, setActiveTab] = useState<'twin' | 'utility' | 'privacy'>('twin');
+  const [errorBanner, setErrorBanner] = useState<string | null>(null);
 
   // Datasets state
   const [datasets, setDatasets] = useState<DatasetItem[]>([]);
-  const [selectedDatasetId, setSelectedDatasetId] = useState<string>('healthcare_hipaa');
+  const [selectedDatasetId, setSelectedDatasetId] = useState<string>('bench_healthcare_hipaa');
   const [datasetPreview, setDatasetPreview] = useState<DatasetPreview | null>(null);
 
   // Training & Synthesis state
   const [config, setConfig] = useState<SynthesisConfig>({
-    dataset_id: 'healthcare_hipaa',
+    dataset_id: 'bench_healthcare_hipaa',
     epsilon: 1.0,
     delta: 1e-5,
     epochs: 30,
@@ -56,36 +69,89 @@ export const App: React.FC = () => {
   const [trainingHistory, setTrainingHistory] = useState<TrainingMetricEntry[]>([]);
   const [evaluation, setEvaluation] = useState<EvaluationReport | null>(null);
   const [twinData, setTwinData] = useState<TwinDataPayload | null>(null);
-  const [currentPage, setCurrentPage] = useState(1);
   const [isTableLoading, setIsTableLoading] = useState(false);
 
-  // 1. Initial Load: Fetch available datasets and preview
+  const pollTimerRef = useRef<number | null>(null);
+
+  const stopPolling = () => {
+    if (pollTimerRef.current !== null) {
+      window.clearInterval(pollTimerRef.current);
+      pollTimerRef.current = null;
+    }
+  };
+
   useEffect(() => {
-    loadDatasets();
+    return () => stopPolling();
+  }, []);
+
+  const clearSession = () => {
+    stopPolling();
+    setUser(null);
+    api.setToken(null);
+    localStorage.removeItem('synthethic_user');
+    setDatasetPreview(null);
+    setActiveJobId(null);
+    setEvaluation(null);
+    setTwinData(null);
+    setTrainingHistory([]);
+  };
+
+  // Validate stored JWT on initial mount
+  useEffect(() => {
+    const token = api.getToken();
+    if (!token) {
+      if (user) clearSession();
+      return;
+    }
+    api
+      .getMe()
+      .then((me) => {
+        const nextUser: User = { ...me, token };
+        setUser(nextUser);
+        localStorage.setItem('synthethic_user', JSON.stringify(nextUser));
+      })
+      .catch(() => {
+        clearSession();
+      });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   const loadDatasets = async () => {
     try {
+      setErrorBanner(null);
       const list = await api.getDatasets();
       setDatasets(list);
       if (list.length > 0) {
-        const initialId = list[0].id;
-        setSelectedDatasetId(initialId);
-        loadPreview(initialId);
+        const currentExists = list.some((d) => d.id === selectedDatasetId);
+        const targetId = currentExists ? selectedDatasetId : list[0].id;
+        setSelectedDatasetId(targetId);
+        setConfig((prev) => ({ ...prev, dataset_id: targetId }));
+        if (api.getToken()) {
+          await loadPreview(targetId);
+        }
       }
-    } catch (err) {
-      console.error('Failed to load datasets:', err);
+    } catch (err: any) {
+      setErrorBanner(err?.message || 'Failed to load datasets from backend API.');
     }
   };
 
   const loadPreview = async (id: string) => {
+    if (!api.getToken()) return;
     try {
+      setErrorBanner(null);
       const prev = await api.getDatasetPreview(id);
       setDatasetPreview(prev);
-    } catch (err) {
-      console.error('Failed to load dataset preview:', err);
+    } catch (err: any) {
+      setErrorBanner(err?.message || 'Failed to load dataset preview.');
     }
   };
+
+  useEffect(() => {
+    if (currentView === 'studio') {
+      loadDatasets();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [currentView, user?.token]);
 
   const handleSelectDataset = (id: string) => {
     setSelectedDatasetId(id);
@@ -94,61 +160,67 @@ export const App: React.FC = () => {
   };
 
   const handleUploadFile = async (file: File) => {
+    if (!api.getToken()) {
+      setIsAuthOpen(true);
+      return;
+    }
     try {
+      setErrorBanner(null);
       const res = await api.uploadDataset(file);
       await loadDatasets();
       handleSelectDataset(res.dataset_id);
     } catch (err: any) {
-      alert(`Upload error: ${err.message}`);
+      setErrorBanner(`Upload error: ${err?.message || 'Unable to upload CSV'}`);
     }
   };
 
-  // 2. Start DP-WGAN Synthesis Pipeline
   const handleStartSynthesis = async () => {
+    if (!api.getToken()) {
+      setIsAuthOpen(true);
+      return;
+    }
+    stopPolling();
     setIsTraining(true);
     setTrainingHistory([]);
+    setErrorBanner(null);
+
     try {
-      // Optimistic simulated streaming telemetry for immediate visual responsiveness
-      const stepInterval = setInterval(() => {
-        setTrainingHistory((prev) => {
-          if (prev.length >= config.epochs) {
-            clearInterval(stepInterval);
-            return prev;
+      const startRes = await api.startSynthesis(config);
+      const jobId = startRes.job_id;
+      setActiveJobId(jobId);
+
+      const pollOnce = async () => {
+        try {
+          const progress = await api.getJobProgress(jobId);
+          setTrainingHistory(progress.history || []);
+          const jobState = progress.status?.status;
+
+          if (jobState === 'completed') {
+            stopPolling();
+            const [evalRes, dataRes] = await Promise.all([
+              api.getEvaluation(jobId),
+              api.getTwinData(jobId, 1, 15),
+            ]);
+            setEvaluation(evalRes);
+            setTwinData(dataRes);
+            setIsTraining(false);
+          } else if (jobState === 'failed') {
+            stopPolling();
+            setErrorBanner(progress.status?.error || 'Synthesis job failed on backend.');
+            setIsTraining(false);
           }
-          const ep = prev.length + 1;
-          const d_loss = (0.5 * Math.exp(-ep / 15) + (Math.random() * 0.08 - 0.04));
-          const g_loss = (-0.4 * (1 - Math.exp(-ep / 12)) + (Math.random() * 0.06 - 0.03));
-          const eps = Math.min(config.epsilon, (ep / config.epochs) * config.epsilon);
-          return [
-            ...prev,
-            {
-              epoch: ep,
-              d_loss: parseFloat(d_loss.toFixed(4)),
-              g_loss: parseFloat(g_loss.toFixed(4)),
-              epsilon_spent: parseFloat(eps.toFixed(4)),
-              progress_percent: parseFloat(((ep / config.epochs) * 100).toFixed(1)),
-            },
-          ];
-        });
-      }, 80);
+        } catch (pollErr: any) {
+          stopPolling();
+          setErrorBanner(pollErr?.message || 'Failed while polling synthesis progress.');
+          setIsTraining(false);
+        }
+      };
 
-      const result = await api.startSynthesis(config);
-      clearInterval(stepInterval);
-
-      setActiveJobId(result.job_id);
-
-      // Load resulting evaluation and twin data
-      const [evalRes, dataRes] = await Promise.all([
-        api.getEvaluation(result.job_id),
-        api.getTwinData(result.job_id, 1, 15),
-      ]);
-
-      setEvaluation(evalRes);
-      setTwinData(dataRes);
-      setCurrentPage(1);
+      await pollOnce();
+      pollTimerRef.current = window.setInterval(pollOnce, 400);
     } catch (err: any) {
-      alert(`Synthesis failed: ${err.message}`);
-    } finally {
+      stopPolling();
+      setErrorBanner(`Synthesis failed: ${err?.message || 'Request rejected'}`);
       setIsTraining(false);
     }
   };
@@ -159,31 +231,34 @@ export const App: React.FC = () => {
     try {
       const data = await api.getTwinData(activeJobId, newPage, 15);
       setTwinData(data);
-      setCurrentPage(newPage);
-    } catch (err) {
-      console.error(err);
+    } catch (err: any) {
+      setErrorBanner(err?.message || 'Failed to load synthetic twin page.');
     } finally {
       setIsTableLoading(false);
     }
   };
 
-  // Run a quick pre-warm synthesis on mount if no twin exists yet
-  useEffect(() => {
-    if (datasets.length > 0 && !activeJobId && !isTraining) {
-      handleStartSynthesis();
+  const handleLoginSuccess = (loggedUser: User) => {
+    if (loggedUser.token) {
+      api.setToken(loggedUser.token);
     }
-  }, [datasets.length]);
+    setUser(loggedUser);
+    localStorage.setItem('synthethic_user', JSON.stringify(loggedUser));
+    setIsAuthOpen(false);
+    setErrorBanner(null);
+  };
 
-  // If on Landing Page, render the flagship Landing & Auth page
   if (currentView === 'landing') {
     return (
       <LandingPage
         onEnterStudio={(loggedUser) => {
           if (loggedUser) {
-            setUser(loggedUser);
-            localStorage.setItem('synthethic_user', JSON.stringify(loggedUser));
+            handleLoginSuccess(loggedUser);
           }
           setCurrentView('studio');
+          if (!loggedUser && !api.getToken()) {
+            setIsAuthOpen(true);
+          }
         }}
       />
     );
@@ -200,10 +275,12 @@ export const App: React.FC = () => {
         isTraining={isTraining}
         epsilonBudget={config.epsilon}
         user={user}
-        onReturnLanding={() => setCurrentView('landing')}
+        onReturnLanding={() => {
+          stopPolling();
+          setCurrentView('landing');
+        }}
         onSignOut={() => {
-          setUser(null);
-          localStorage.removeItem('synthethic_user');
+          clearSession();
           setCurrentView('landing');
         }}
       />
@@ -218,19 +295,48 @@ export const App: React.FC = () => {
               <span>Decentralized Data-as-a-Service • 0% Real User PII</span>
             </div>
             <h1 className="text-2xl sm:text-3xl font-extrabold tracking-tight text-white font-mono">
-              Privacy-Preserving <span className="bg-gradient-to-r from-brand-400 via-cyan-400 to-purple-400 bg-clip-text text-transparent">Synthetic Twin</span> Studio
+              Privacy-Preserving{' '}
+              <span className="bg-gradient-to-r from-brand-400 via-cyan-400 to-purple-400 bg-clip-text text-transparent">
+                Synthetic Twin
+              </span>{' '}
+              Studio
             </h1>
             <p className="text-xs sm:text-sm text-slate-400 mt-1 max-w-2xl">
               Eliminate GDPR & HIPAA regulatory exposure. Generate mathematically private tabular database twins with preserved joint distributions, correlation matrices, and verifiable Rényi Differential Privacy.
             </p>
           </div>
+
+          {!user && (
+            <button
+              onClick={() => setIsAuthOpen(true)}
+              className="px-4 py-2.5 rounded-xl bg-brand-500 hover:bg-brand-400 text-slate-950 font-bold text-xs font-mono flex items-center space-x-2 self-start md:self-auto cursor-pointer"
+            >
+              <Lock className="w-3.5 h-3.5" />
+              <span>Sign In to Run Synthesis</span>
+            </button>
+          )}
         </div>
+
+        {errorBanner && (
+          <div className="p-4 rounded-xl bg-rose-950/60 border border-rose-500/40 text-rose-200 text-xs font-mono flex items-center justify-between gap-3">
+            <div className="flex items-center space-x-2.5">
+              <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0" />
+              <span>{errorBanner}</span>
+            </div>
+            <button
+              onClick={() => setErrorBanner(null)}
+              className="px-2 py-1 rounded bg-rose-900/60 hover:bg-rose-800/80 text-rose-100 cursor-pointer"
+            >
+              Dismiss
+            </button>
+          </div>
+        )}
 
         {/* Executive KPI Metric Cards */}
         <MetricCards
           evaluation={evaluation}
           targetEpsilon={config.epsilon}
-          syntheticRows={twinData ? twinData.total_records : 1000}
+          syntheticRows={twinData ? twinData.total_records : 0}
         />
 
         {/* Ingestion & Dataset Selection Panel */}
@@ -304,9 +410,7 @@ export const App: React.FC = () => {
             />
           )}
 
-          {activeTab === 'utility' && evaluation && (
-            <UtilityReport evaluation={evaluation} />
-          )}
+          {activeTab === 'utility' && evaluation && <UtilityReport evaluation={evaluation} />}
 
           {activeTab === 'privacy' && evaluation && (
             <PrivacyAudit
@@ -334,6 +438,12 @@ export const App: React.FC = () => {
       </footer>
 
       {/* Modals */}
+      <AuthModal
+        isOpen={isAuthOpen}
+        onClose={() => setIsAuthOpen(false)}
+        onLoginSuccess={handleLoginSuccess}
+      />
+
       <HyperparamsModal
         isOpen={isConfigOpen}
         onClose={() => setIsConfigOpen(false)}

@@ -15,10 +15,11 @@ app = FastAPI(
     redoc_url="/redoc"
 )
 
-# Enable CORS for local Vite dashboard and production origins
+# Enable CORS for explicit local Vite/Docker origins (never wildcard with credentials)
+allowed_origins = [origin for origin in settings.CORS_ORIGINS if origin != "*"]
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=settings.CORS_ORIGINS,
+    allow_origins=allowed_origins,
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],

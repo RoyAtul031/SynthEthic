@@ -93,20 +93,28 @@ class DPNoiseMechanism:
         return data + noise
 
     @staticmethod
-    def clip_and_perturb_gradients(gradients: np.ndarray, clip_norm: float, noise_multiplier: float) -> np.ndarray:
+    def clip_and_perturb_gradients(
+        gradients: np.ndarray,
+        clip_norm: float,
+        noise_multiplier: float,
+        mechanism: str = "gaussian",
+    ) -> np.ndarray:
         """
         DP-SGD gradient perturbation step:
         1. Norm clipping: g <- g / max(1, ||g||_2 / C)
-        2. Calibrated noise: g <- g + N(0, (sigma * C)^2 * I)
+        2. Calibrated noise: Gaussian N(0, (sigma * C)^2 * I) or Laplace Lap(0, sigma * C)
         """
         grad_norm = np.linalg.norm(gradients)
         if grad_norm > clip_norm and grad_norm > 0:
             clipped_grads = gradients * (clip_norm / grad_norm)
         else:
             clipped_grads = gradients.copy()
-        
+
         if noise_multiplier > 0:
-            sigma = noise_multiplier * clip_norm
-            noise = np.random.normal(0.0, sigma, size=clipped_grads.shape)
+            scale = noise_multiplier * clip_norm
+            if mechanism == "laplace":
+                noise = np.random.laplace(0.0, scale, size=clipped_grads.shape)
+            else:
+                noise = np.random.normal(0.0, scale, size=clipped_grads.shape)
             return clipped_grads + noise
         return clipped_grads
